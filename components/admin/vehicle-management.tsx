@@ -1,8 +1,9 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import useSWR from 'swr'
-import { RefreshCw, Plus, Pencil, Trash2, X } from 'lucide-react'
+import * as XLSX from 'xlsx'
+import { RefreshCw, Plus, Pencil, Trash2, X, FileSpreadsheet, Upload, Download } from 'lucide-react'
 import { createClient } from '@/utils/supabase/client'
 import { DriverAssignModal } from '@/components/admin/driver-assign-modal'
 
@@ -33,6 +34,19 @@ async function fetchVehicles(): Promise<VehicleRow[]> {
 }
 
 // ─────────────────────────────────────────
+// 배치(Chunk) 헬퍼
+// ─────────────────────────────────────────
+function chunkArray<T>(arr: T[], size: number): T[][] {
+  const chunks: T[][] = []
+  for (let i = 0; i < arr.length; i += size) {
+    chunks.push(arr.slice(i, i + size))
+  }
+  return chunks
+}
+
+const BATCH_SIZE = 300
+
+// ─────────────────────────────────────────
 // 메인 컴포넌트
 // ─────────────────────────────────────────
 export function VehicleManagement() {
@@ -41,17 +55,26 @@ export function VehicleManagement() {
     fetchVehicles,
   )
 
-  // 차량 추가 모달
+  // ── 차량 단건 추가 모달 ──
   const [isAddOpen, setIsAddOpen] = useState(false)
   const [newVehicleNumber, setNewVehicleNumber] = useState('')
   const [adding, setAdding] = useState(false)
   const [addError, setAddError] = useState<string | null>(null)
 
-  // 기사 배정 모달 (선택된 차량)
+  // ── 기사 배정 모달 ──
   const [assignTarget, setAssignTarget] = useState<VehicleRow | null>(null)
 
-  // 삭제 진행 중 상태
+  // ── 삭제 진행 상태 ──
   const [deletingId, setDeletingId] = useState<string | null>(null)
+
+  // ── 엑셀 대량 등록 모달 ──
+  const [isExcelOpen, setIsExcelOpen] = useState(false)
+  const [isDragOver, setIsDragOver] = useState(false)
+  const [bulkUploading, setBulkUploading] = useState(false)
+  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null)
+  const [bulkResult, setBulkResult] = useState<string | null>(null)
+  const [bulkError, setBulkError] = useState<string | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   // ── 차량 추가 (INSERT) ──
   const handleAddVehicle = async () => {
@@ -104,6 +127,91 @@ export function VehicleManagement() {
     }
   }
 
+  // ── 엑셀 양식 다운로드 ──
+  const handleDownloadTemplate = () => {
+    const ws = XLSX.utils.aoa_to_sheet([
+      ['차량번호'],
+      ['12가 3456'],
+      ['33가 4444'],
+    ])
+    ws['!cols'] = [{ wch: 16 }]
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, ws, '차량목록')
+    XLSX.writeFile(wb, '차량등록_양식.xlsx')
+  }
+
+  // ── 엑셀 파일 파싱 & 대량 등록 ──
+  const handleBulkUpload = async (file: File) => {
+    setBulkUploading(true)
+    setBulkProgress(null)
+    setBulkResult(null)
+    setBulkError(null)
+
+    try {
+      const buffer = await file.arrayBuffer()
+      const wb = XLSX.read(buffer, { type: 'array' })
+      const ws = wb.Sheets[wb.SheetNames[0]]
+      const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '' })
+
+      // '차량번호' 컬럼 추출 → 빈값 제거, trim, 중복 제거
+      const raw: string[] = rows
+        .map((r) => String(r['차량번호'] ?? '').trim())
+        .filter(Boolean)
+      const vehicleNumbers = [...new Set(raw)]
+
+      if (vehicleNumbers.length === 0) {
+        setBulkError("'차량번호' 컬럼이 없거나 유효한 데이터가 없습니다.")
+        return
+      }
+
+      const supabase = createClient()
+      const batches = chunkArray(vehicleNumbers, BATCH_SIZE)
+      let done = 0
+
+      for (const batch of batches) {
+        const { error: insertError } = await supabase
+          .schema('driver-checklist')
+          .from('kukdong_vehicles')
+          .insert(batch.map((vn) => ({ vehicle_number: vn })))
+
+        if (insertError) throw new Error(insertError.message)
+
+        done += batch.length
+        setBulkProgress({ done, total: vehicleNumbers.length })
+      }
+
+      setBulkResult(`총 ${vehicleNumbers.length}건의 차량이 성공적으로 등록되었습니다.`)
+      await mutate()
+    } catch (err) {
+      setBulkError(err instanceof Error ? err.message : '파일 처리 중 오류가 발생했습니다.')
+    } finally {
+      setBulkUploading(false)
+      setBulkProgress(null)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (file) handleBulkUpload(file)
+  }
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    setIsDragOver(false)
+    const file = e.dataTransfer.files?.[0]
+    if (file) handleBulkUpload(file)
+  }
+
+  const resetExcelModal = () => {
+    if (bulkUploading) return
+    setIsExcelOpen(false)
+    setBulkResult(null)
+    setBulkError(null)
+    setBulkProgress(null)
+    if (fileInputRef.current) fileInputRef.current.value = ''
+  }
+
   return (
     <div className="flex flex-col gap-4 h-full">
       {/* ── 헤더 타이틀 ── */}
@@ -123,6 +231,19 @@ export function VehicleManagement() {
             <RefreshCw size={16} className={isValidating ? 'animate-spin' : ''} />
             새로고침
           </button>
+          {/* 엑셀 대량 등록 버튼 */}
+          <button
+            onClick={() => {
+              setBulkResult(null)
+              setBulkError(null)
+              setIsExcelOpen(true)
+            }}
+            className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-700 transition-colors hover:bg-emerald-100 active:bg-emerald-200"
+          >
+            <FileSpreadsheet size={16} />
+            엑셀로 차량 추가
+          </button>
+          {/* 단건 추가 버튼 */}
           <button
             onClick={() => {
               setNewVehicleNumber('')
@@ -253,7 +374,7 @@ export function VehicleManagement() {
         </div>
       </div>
 
-      {/* ── 차량 추가 모달 ── */}
+      {/* ── 차량 단건 추가 모달 ── */}
       {isAddOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
@@ -286,11 +407,7 @@ export function VehicleManagement() {
               autoFocus
               onChange={(e) => setNewVehicleNumber(e.target.value)}
               onKeyDown={(e) => {
-                if (
-                  e.key === 'Enter' &&
-                  !e.nativeEvent.isComposing &&
-                  e.keyCode !== 229
-                ) {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                   handleAddVehicle()
                 }
               }}
@@ -314,6 +431,133 @@ export function VehicleManagement() {
                 className="rounded-lg bg-[#1e3a5f] px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#162d4a] disabled:opacity-60 active:bg-[#0f2035]"
               >
                 {adding ? '추가 중...' : '추가'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── 엑셀 대량 등록 모달 ── */}
+      {isExcelOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={resetExcelModal}
+          role="dialog"
+          aria-modal="true"
+          aria-label="엑셀로 차량 추가"
+        >
+          <div
+            className="relative w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* 모달 헤더 */}
+            <div className="mb-5 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <FileSpreadsheet size={20} className="text-emerald-600" />
+                <h2 className="text-base font-bold text-slate-900">엑셀로 차량 추가</h2>
+              </div>
+              <button
+                onClick={resetExcelModal}
+                disabled={bulkUploading}
+                className="flex h-8 w-8 items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"
+                aria-label="닫기"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* 1단계: 양식 다운로드 */}
+            <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <p className="mb-2 text-sm font-semibold text-slate-700">1단계. 양식 다운로드</p>
+              <p className="mb-3 text-xs text-slate-500">
+                아래 버튼으로 엑셀 양식을 다운로드한 후, &apos;차량번호&apos; 컬럼에 차량번호를 입력하세요.
+              </p>
+              <button
+                onClick={handleDownloadTemplate}
+                className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-white px-4 py-2 text-sm font-semibold text-emerald-700 transition-colors hover:bg-emerald-50"
+              >
+                <Download size={15} />
+                양식 다운로드 (.xlsx)
+              </button>
+            </div>
+
+            {/* 2단계: 파일 업로드 */}
+            <div className="mb-4">
+              <p className="mb-2 text-sm font-semibold text-slate-700">2단계. 파일 업로드</p>
+
+              {/* 드래그 앤 드롭 영역 */}
+              <div
+                onDragOver={(e) => { e.preventDefault(); setIsDragOver(true) }}
+                onDragLeave={() => setIsDragOver(false)}
+                onDrop={handleDrop}
+                onClick={() => !bulkUploading && fileInputRef.current?.click()}
+                className={`flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-6 py-8 text-center transition-colors ${
+                  isDragOver
+                    ? 'border-emerald-400 bg-emerald-50'
+                    : 'border-slate-200 bg-slate-50 hover:border-emerald-300 hover:bg-emerald-50/50'
+                } ${bulkUploading ? 'pointer-events-none opacity-60' : ''}`}
+              >
+                <Upload size={28} className={isDragOver ? 'text-emerald-500' : 'text-slate-400'} />
+                <p className="text-sm font-medium text-slate-600">
+                  파일을 드래그하거나 클릭하여 선택
+                </p>
+                <p className="text-xs text-slate-400">.xlsx, .xls, .csv 지원</p>
+              </div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                className="hidden"
+                onChange={handleFileChange}
+              />
+            </div>
+
+            {/* 업로드 진행 중 */}
+            {bulkUploading && bulkProgress && (
+              <div className="mb-4 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3">
+                <p className="mb-1.5 text-sm font-semibold text-blue-700">
+                  등록 중... ({bulkProgress.done.toLocaleString()} / {bulkProgress.total.toLocaleString()}건 완료)
+                </p>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-blue-100">
+                  <div
+                    className="h-2 rounded-full bg-blue-500 transition-all duration-300"
+                    style={{
+                      width: `${Math.round((bulkProgress.done / bulkProgress.total) * 100)}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {bulkUploading && !bulkProgress && (
+              <div className="mb-4 flex items-center gap-2 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3">
+                <RefreshCw size={15} className="animate-spin text-blue-500" />
+                <p className="text-sm text-blue-700">파일을 분석하는 중입니다...</p>
+              </div>
+            )}
+
+            {/* 성공 메시지 */}
+            {bulkResult && (
+              <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3">
+                <p className="text-sm font-semibold text-emerald-700">{bulkResult}</p>
+              </div>
+            )}
+
+            {/* 오류 메시지 */}
+            {bulkError && (
+              <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3">
+                <p className="text-sm font-semibold text-red-600">{bulkError}</p>
+              </div>
+            )}
+
+            {/* 하단 버튼 */}
+            <div className="flex justify-end">
+              <button
+                onClick={resetExcelModal}
+                disabled={bulkUploading}
+                className="rounded-lg border border-slate-200 bg-white px-5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50"
+              >
+                {bulkResult ? '완료' : '닫기'}
               </button>
             </div>
           </div>
