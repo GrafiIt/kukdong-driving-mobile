@@ -19,18 +19,39 @@ export interface VehicleRow {
 }
 
 // ─────────────────────────────────────────
-// Supabase fetcher
+// Supabase fetcher (전체 데이터 반복 호출)
 // ─────────────────────────────────────────
 async function fetchVehicles(): Promise<VehicleRow[]> {
   const supabase = createClient()
-  const { data, error } = await supabase
-    .schema('driver-checklist')
-    .from('kukdong_vehicles')
-    .select('id, vehicle_number, driver_id, driver_name, created_at')
-    .order('created_at', { ascending: true })
+  let allData: VehicleRow[] = []
+  let hasMore = true
+  let start = 0
+  const limit = 1000
 
-  if (error) throw new Error(error.message)
-  return (data ?? []) as VehicleRow[]
+  // 데이터가 끝날 때까지 1000개씩 반복해서 가져와서 합칩니다.
+  while (hasMore) {
+    const { data, error } = await supabase
+      .schema('driver-checklist')
+      .from('kukdong_vehicles')
+      .select('id, vehicle_number, driver_id, driver_name, created_at')
+      .order('created_at', { ascending: true })
+      .range(start, start + limit - 1)
+
+    if (error) throw new Error(error.message)
+
+    if (data && data.length > 0) {
+      allData = [...allData, ...(data as VehicleRow[])]
+      start += limit
+      // 1000개를 꽉 채워서 가져오지 않았다면 마지막 페이지이므로 중단
+      if (data.length < limit) {
+        hasMore = false
+      }
+    } else {
+      hasMore = false
+    }
+  }
+
+  return allData
 }
 
 // ─────────────────────────────────────────
