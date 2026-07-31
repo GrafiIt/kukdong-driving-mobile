@@ -44,7 +44,7 @@ function chunkArray<T>(arr: T[], size: number): T[][] {
   return chunks
 }
 
-const BATCH_SIZE = 300
+const BATCH_SIZE = 500 // 대용량 업로드를 위해 500건으로 상향
 const ITEMS_PER_PAGE = 100 // 한 페이지당 표시할 항목 수
 
 // ─────────────────────────────────────────
@@ -109,6 +109,11 @@ export function VehicleManagement() {
     const trimmed = newVehicleNumber.trim()
     if (trimmed === '') {
       setAddError('차량번호를 입력해 주세요.')
+      return
+    }
+
+    if (data?.some((v) => v.vehicle_number === trimmed)) {
+      setAddError('이미 등록된 차량번호입니다.')
       return
     }
 
@@ -181,34 +186,39 @@ export function VehicleManagement() {
       const ws = wb.Sheets[wb.SheetNames[0]]
       const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '' })
 
-      // '차량번호' 컬럼 추출 → 빈값 제거, trim, 중복 제거
+      // 1. 엑셀 내 빈값 제거 및 자체 중복 제거
       const raw: string[] = rows
         .map((r) => String(r['차량번호'] ?? '').trim())
         .filter(Boolean)
-      const vehicleNumbers = [...new Set(raw)]
+      const uniqueInExcel = [...new Set(raw)]
 
-      if (vehicleNumbers.length === 0) {
+      if (uniqueInExcel.length === 0) {
         setBulkError("'차량번호' 컬럼이 없거나 유효한 데이터가 없습니다.")
         return
       }
 
       const supabase = createClient()
-      const batches = chunkArray(vehicleNumbers, BATCH_SIZE)
+      // 2. 500건 단위로 쪼개기 (12,000건 → 24번 요청)
+      const batches = chunkArray(uniqueInExcel, BATCH_SIZE)
       let done = 0
 
       for (const batch of batches) {
-        const { error: insertError } = await supabase
+        // 3. DB단에서 중복 무시 처리 (클라이언트 부하 제로)
+        const { error: upsertError } = await supabase
           .schema('driver-checklist')
           .from('kukdong_vehicles')
-          .insert(batch.map((vn) => ({ vehicle_number: vn })))
+          .upsert(
+            batch.map((vn) => ({ vehicle_number: vn })),
+            { onConflict: 'vehicle_number', ignoreDuplicates: true }
+          )
 
-        if (insertError) throw new Error(insertError.message)
+        if (upsertError) throw new Error(upsertError.message)
 
         done += batch.length
-        setBulkProgress({ done, total: vehicleNumbers.length })
+        setBulkProgress({ done, total: uniqueInExcel.length })
       }
 
-      setBulkResult(`총 ${vehicleNumbers.length}건의 차량이 성공적으로 등록되었습니다.`)
+      setBulkResult(`총 ${uniqueInExcel.length}건 차량 점검 완료 (기존 중복 차량 건너뜀)`)
       await mutate()
     } catch (err) {
       setBulkError(err instanceof Error ? err.message : '파일 처리 중 오류가 발생했습니다.')
