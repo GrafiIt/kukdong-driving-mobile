@@ -1,9 +1,9 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useRef, useState, useEffect, useMemo } from 'react'
 import useSWR from 'swr'
 import * as XLSX from 'xlsx'
-import { RefreshCw, Plus, Pencil, Trash2, X, FileSpreadsheet, Upload, Download } from 'lucide-react'
+import { RefreshCw, Plus, Pencil, Trash2, X, FileSpreadsheet, Upload, Download, Search, ChevronLeft, ChevronRight } from 'lucide-react'
 import { createClient } from '@/utils/supabase/client'
 import { DriverAssignModal } from '@/components/admin/driver-assign-modal'
 
@@ -45,6 +45,7 @@ function chunkArray<T>(arr: T[], size: number): T[][] {
 }
 
 const BATCH_SIZE = 300
+const ITEMS_PER_PAGE = 100 // 한 페이지당 표시할 항목 수
 
 // ─────────────────────────────────────────
 // 메인 컴포넌트
@@ -66,6 +67,33 @@ export function VehicleManagement() {
 
   // ── 삭제 진행 상태 ──
   const [deletingId, setDeletingId] = useState<string | null>(null)
+
+  // ── 검색 및 페이지네이션 상태 ──
+  const [searchTerm, setSearchTerm] = useState('')
+  const [currentPage, setCurrentPage] = useState(1)
+
+  // 검색어가 변경되면 페이지를 1로 리셋
+  useEffect(() => {
+    setCurrentPage(1)
+  }, [searchTerm])
+
+  // ── 데이터 필터링 및 페이징 처리 (Client-Side) ──
+  const filteredData = useMemo(() => {
+    const safeData = data || []
+    if (!searchTerm.trim()) return safeData
+    const lowerTerm = searchTerm.toLowerCase()
+    return safeData.filter(
+      (row) =>
+        row.vehicle_number.toLowerCase().includes(lowerTerm) ||
+        row.driver_name?.toLowerCase().includes(lowerTerm)
+    )
+  }, [data, searchTerm])
+
+  const totalPages = Math.max(1, Math.ceil(filteredData.length / ITEMS_PER_PAGE))
+  const paginatedData = filteredData.slice(
+    (currentPage - 1) * ITEMS_PER_PAGE,
+    currentPage * ITEMS_PER_PAGE
+  )
 
   // ── 엑셀 대량 등록 모달 ──
   const [isExcelOpen, setIsExcelOpen] = useState(false)
@@ -215,14 +243,28 @@ export function VehicleManagement() {
   return (
     <div className="flex flex-col gap-4 h-full">
       {/* ── 헤더 타이틀 ── */}
-      <div className="flex items-center justify-between flex-wrap gap-3">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-center justify-between">
         <div>
           <h2 className="text-xl font-bold text-slate-900">차량 및 기사 관리</h2>
           <p className="mt-1 text-sm text-slate-500">
             차량을 등록하고 전담 운전기사를 매칭합니다.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+
+        {/* 우측 컨트롤 영역 */}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* 검색 바 */}
+          <div className="relative">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
+            <input
+              type="text"
+              placeholder="차량번호 또는 기사 검색"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-56 rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-4 text-sm outline-none transition-colors focus:border-[#1e3a5f] focus:ring-1 focus:ring-[#1e3a5f]"
+            />
+          </div>
+
           <button
             onClick={() => mutate()}
             disabled={isValidating}
@@ -231,7 +273,6 @@ export function VehicleManagement() {
             <RefreshCw size={16} className={isValidating ? 'animate-spin' : ''} />
             새로고침
           </button>
-          {/* 엑셀 대량 등록 버튼 */}
           <button
             onClick={() => {
               setBulkResult(null)
@@ -241,9 +282,8 @@ export function VehicleManagement() {
             className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-700 transition-colors hover:bg-emerald-100 active:bg-emerald-200"
           >
             <FileSpreadsheet size={16} />
-            엑셀로 차량 추가
+            엑셀로 추가
           </button>
-          {/* 단건 추가 버튼 */}
           <button
             onClick={() => {
               setNewVehicleNumber('')
@@ -304,24 +344,23 @@ export function VehicleManagement() {
                 </tr>
               )}
 
-              {!isLoading && !error && data?.length === 0 && (
+              {!isLoading && !error && filteredData.length === 0 && (
                 <tr>
                   <td colSpan={4} className="py-14 text-center text-slate-400">
-                    등록된 차량이 없습니다. 우측 상단의 &apos;차량 추가&apos; 버튼을 눌러 등록해
-                    주세요.
+                    검색 결과가 없거나 등록된 차량이 없습니다.
                   </td>
                 </tr>
               )}
 
               {!isLoading &&
                 !error &&
-                data?.map((row, index) => (
+                paginatedData.map((row, index) => (
                   <tr
                     key={row.id}
                     className="border-b border-slate-100 hover:bg-slate-50 transition-colors"
                   >
                     <td className="px-4 py-3 text-center text-xs text-slate-400">
-                      {index + 1}
+                      {(currentPage - 1) * ITEMS_PER_PAGE + index + 1}
                     </td>
                     <td className="px-4 py-3 text-sm font-medium text-slate-800 whitespace-nowrap">
                       {row.vehicle_number}
@@ -372,6 +411,36 @@ export function VehicleManagement() {
             </tbody>
           </table>
         </div>
+
+        {/* ── 하단 페이지네이션 ── */}
+        {!isLoading && !error && filteredData.length > 0 && (
+          <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-4 py-3">
+            <span className="text-sm text-slate-500">
+              총 <span className="font-bold text-slate-700">{filteredData.length}</span>대 중{' '}
+              {(currentPage - 1) * ITEMS_PER_PAGE + 1}-
+              {Math.min(currentPage * ITEMS_PER_PAGE, filteredData.length)} 표시
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                disabled={currentPage === 1}
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-100 disabled:opacity-50"
+              >
+                <ChevronLeft size={16} />
+              </button>
+              <span className="text-sm font-medium text-slate-700">
+                {currentPage} / {totalPages}
+              </span>
+              <button
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                disabled={currentPage === totalPages}
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-100 disabled:opacity-50"
+              >
+                <ChevronRight size={16} />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ── 차량 단건 추가 모달 ── */}
