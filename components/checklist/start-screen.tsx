@@ -292,7 +292,7 @@ export default function StartScreen({ results, driverName, vehicleNumber, userLe
   )
 }
 
-// ── 차량 검색 모달 ──
+// ── 차량 검색 모달 (서버 사이드 검색 및 디바운스 적용) ──
 interface VehicleSearchModalProps {
   onClose: () => void
   onSelect: (name: string, num: string) => void
@@ -302,22 +302,45 @@ function VehicleSearchModal({ onClose, onSelect }: VehicleSearchModalProps) {
   const [vehicles, setVehicles] = useState<VehicleRow[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [query, setQuery] = useState('')
+  const [debouncedQuery, setDebouncedQuery] = useState('')
 
+  // 1. 디바운스 적용: 사용자가 타이핑을 멈추고 300ms 후에만 실제 검색 실행 (API 호출 최적화)
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedQuery(query)
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [query])
+
+  // 2. 서버 사이드 검색 (12,000건 중 일치하는 것만 최대 100건 가져오기)
   useEffect(() => {
     let cancelled = false
+    setIsLoading(true)
 
     const fetchVehicles = async () => {
       try {
         const supabase = createClient()
-        const { data, error } = await supabase
+
+        let queryBuilder = supabase
           .schema('driver-checklist')
           .from('kukdong_vehicles')
           .select('vehicle_number, driver_name')
           .order('vehicle_number', { ascending: true })
+          .limit(100) // 모바일 화면이므로 최대 100개까지만 표시
+
+        // 검색어가 있으면 서버(DB)에서 직접 필터링
+        if (debouncedQuery.trim()) {
+          const safeQuery = debouncedQuery.trim()
+          queryBuilder = queryBuilder.or(`vehicle_number.ilike.%${safeQuery}%,driver_name.ilike.%${safeQuery}%`)
+        }
+
+        const { data, error } = await queryBuilder
 
         if (!cancelled) {
           if (!error && data) {
             setVehicles(data as VehicleRow[])
+          } else {
+            setVehicles([])
           }
           setIsLoading(false)
         }
@@ -331,16 +354,7 @@ function VehicleSearchModal({ onClose, onSelect }: VehicleSearchModalProps) {
     return () => {
       cancelled = true
     }
-  }, [])
-
-  const normalizedQuery = query.trim().toLowerCase()
-  const filtered = normalizedQuery
-    ? vehicles.filter(
-        (v) =>
-          v.vehicle_number.toLowerCase().includes(normalizedQuery) ||
-          (v.driver_name ?? '').toLowerCase().includes(normalizedQuery)
-      )
-    : vehicles
+  }, [debouncedQuery])
 
   return (
     <div
@@ -377,7 +391,7 @@ function VehicleSearchModal({ onClose, onSelect }: VehicleSearchModalProps) {
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="차량번호 또는 작업자명 검색"
+              placeholder="차량번호 또는 작업자명 검색 (예: 7200)"
               autoFocus
               className="w-full h-11 pl-10 pr-3 text-sm rounded-none border border-gray-300 bg-white text-[#1a3a52] focus:outline-none focus:border-[#ff6b35] focus:ring-1 focus:ring-[#ff6b35]"
             />
@@ -389,16 +403,16 @@ function VehicleSearchModal({ onClose, onSelect }: VehicleSearchModalProps) {
           {isLoading ? (
             <div className="flex flex-col items-center justify-center gap-3 py-12">
               <Loader size={28} className="animate-spin text-[#ff6b35]" />
-              <p className="text-sm text-gray-500">차량 목록을 불러오는 중...</p>
+              <p className="text-sm text-gray-500">차량 목록을 검색하는 중...</p>
             </div>
-          ) : filtered.length === 0 ? (
+          ) : vehicles.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-12">
               <Truck size={28} className="text-gray-300" />
               <p className="text-sm text-gray-500">검색 결과가 없습니다.</p>
             </div>
           ) : (
             <ul>
-              {filtered.map((v) => (
+              {vehicles.map((v) => (
                 <li key={v.vehicle_number}>
                   <button
                     onClick={() => onSelect(v.driver_name ?? '미지정', v.vehicle_number)}
